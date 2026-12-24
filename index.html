@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duelo de familias</title>
+<style id="css">
+:root{--fondo:#14206b;--panel:#24369c;--oro:#ffcc33;--texto:#fff;--x:#e8364f}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--fondo);color:var(--texto);font:16px/1.4 system-ui,sans-serif;text-align:center}
+h1{font-size:clamp(1.4rem,3.5vw,2.8rem);margin:12px 0}
+.fila{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;align-items:center;margin:10px 0}
+.tablero{max-width:800px;margin:auto;display:grid;gap:8px}
+.r{display:flex;justify-content:space-between;gap:12px;width:100%;padding:12px 18px;background:var(--panel);border:2px solid var(--oro);border-radius:30px;color:var(--texto);font:700 clamp(1rem,2.5vw,1.8rem) system-ui,sans-serif;text-align:left}
+.r.vista{background:var(--oro);color:var(--fondo)}
+.marca{font-size:2rem;font-weight:800;color:var(--oro)}
+.strikes{color:var(--x);font-size:3rem;font-weight:900;min-height:4rem}
+.flash{position:fixed;inset:0;display:grid;place-items:center;background:#000a;color:var(--x);font:900 60vmin system-ui,sans-serif}
+button,input,select,textarea{font:inherit;padding:8px 14px;border-radius:8px;border:0}
+button{cursor:pointer}
+input{width:11em;text-align:center}
+textarea{width:100%;max-width:800px;height:240px}
+details{margin-top:24px}
+</style>
+</head>
+<body>
+<div id="v"></div>
+<main id="host">
+<p>Código para la pantalla: <span id="codigo" class="marca">…</span> <span id="estado">Conectando…</span></p>
+<div class="fila">
+  <select style="max-width:100%" id="sel" aria-label="Pregunta"></select>
+  <button id="nueva">Reiniciar marcador</button>
+</div>
+<h1 id="preg"></h1>
+<p>Vista del host: toca la respuesta que digan para mostrarla.</p>
+<div class="tablero" id="tab"></div>
+<div class="strikes" id="st"></div>
+<div class="fila">
+  <button id="mal">✖ No está</button>
+  <button id="quitar">Quitar una X</button>
+  <span class="marca">Ronda: <span id="banco">0</span></span>
+</div>
+<div class="fila" id="equipos"></div>
+
+<details>
+  <summary>Banco de preguntas</summary>
+  <p>La pregunta empieza con #. Debajo va cada respuesta como: respuesta;puntos</p>
+  <textarea id="txt"></textarea>
+  <div class="fila">
+    <button id="guardar">Guardar cambios</button>
+    <button id="exportar">Descargar banco</button>
+    <label>Cargar banco <input type="file" id="archivo" accept=".txt"></label>
+  </div>
+</details>
+<p><a style="color:#fff" href="#pantalla">Usar este equipo como pantalla</a></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+<script>
+const EJEMPLO = `# Nombra algo que haces al llegar al trabajo
+Saludar;35
+Prender el computador;28
+Tomar café o tinto;20
+Ir al baño;10
+Revisar el celular;7
+
+# Una excusa para llegar tarde
+El tráfico o trancón;45
+Me quedé dormido;25
+Lluvia;15
+Cita médica;10
+Se dañó el bus;5
+
+# Algo que no puede faltar en una fiesta
+Música;40
+Comida;25
+Bebidas;20
+Invitados;10
+Baile;5`;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const leer = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const escribir = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+
+function parsear(t) {
+  const lista = [];
+  for (const linea of t.split('\n').map(l => l.trim()).filter(Boolean)) {
+    if (linea.startsWith('#')) lista.push({ q: linea.slice(1).trim(), r: [] });
+    else if (lista.length) {
+      const [texto, pts] = linea.split(';');
+      lista.at(-1).r.push({ texto: texto.trim(), pts: parseInt(pts) || 0 });
+    }
+  }
+  return lista.filter(p => p.r.length);
+}
+
+let banco = parsear(leer('banco') || EJEMPLO);
+let equipos;
+try { equipos = JSON.parse(leer('equipos')); } catch {}
+equipos ||= [{ n: 'Equipo 1', p: 0 }, { n: 'Equipo 2', p: 0 }];
+let i = 0, vistas = new Set(), x = 0, entregada = false;
+let pantallas = [];
+
+const puntos = () => [...vistas].reduce((s, k) => s + banco[i].r[k].pts, 0);
+
+function ronda(n) { i = n; vistas = new Set(); x = 0; entregada = false; pintar(); }
+
+function pintar() {
+  const p = banco[i];
+  $('sel').innerHTML = banco.map((q, k) => `<option value="${k}">${k + 1}. ${esc(q.q)}</option>`).join('');
+  $('sel').value = i;
+  $('preg').textContent = p.q;
+  $('tab').innerHTML = p.r.map((r, k) =>
+    `<button class="r ${vistas.has(k) ? 'vista' : ''}" data-k="${k}"><span>${esc(r.texto)}</span><span>${r.pts}</span></button>`).join('');
+  $('st').textContent = '✖ '.repeat(x);
+  $('banco').textContent = entregada ? 0 : puntos();
+  $('equipos').innerHTML = equipos.map((e, k) =>
+    `<div><input value="${esc(e.n)}" data-n="${k}"><div class="marca">${e.p}</div><button data-dar="${k}">Dar puntos de la ronda</button></div>`).join('');
+  pintarPublico();
+}
+
+const PREFIJO = 'duelo-familias-';
+const enviar = m => pantallas.forEach(c => c.open && c.send(m));
+const estado = () => ({
+  q: banco[i].q,
+  r: banco[i].r.map((r, k) => vistas.has(k) ? r : null), // lo oculto nunca sale del celular
+  x, ronda: entregada ? 0 : puntos(), equipos
+});
+function pintarPublico() {
+  escribir('equipos', JSON.stringify(equipos));
+  enviar(estado());
+}
+
+function iniciarHost() {
+  const codigo = leer('codigo') || Math.random().toString(36).slice(2, 7);
+  escribir('codigo', codigo);
+  $('v').hidden = true;
+  $('codigo').textContent = codigo;
+  const peer = new Peer(PREFIJO + codigo);
+  const aviso = () => {
+    pantallas = pantallas.filter(c => c.open);
+    $('estado').textContent = pantallas.length ? 'Pantalla conectada' : 'Esperando la pantalla';
+  };
+  peer.on('open', aviso);
+  peer.on('connection', c => {
+    c.on('open', () => { pantallas.push(c); c.send(estado()); aviso(); });
+    c.on('close', aviso);
+  });
+  peer.on('error', e => $('estado').textContent = 'Error de conexión: ' + e.type + '. Recarga la página.');
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && peer.disconnected && !peer.destroyed) peer.reconnect();
+  });
+  pintar();
+}
+
+function mostrar(m) {
+  if (m.error) {
+    const f = document.createElement('div');
+    f.className = 'flash';
+    f.textContent = '✖';
+    document.body.append(f);
+    return setTimeout(() => f.remove(), 1200);
+  }
+  $('v').innerHTML = `<h1>${esc(m.q)}</h1><div class="tablero">` +
+    m.r.map((r, k) => r
+      ? `<div class="r vista"><span>${esc(r.texto)}</span><span>${r.pts}</span></div>`
+      : `<div class="r"><span>${k + 1}</span></div>`).join('') +
+    `</div><div class="strikes">${'✖ '.repeat(m.x)}</div><div class="marca">Ronda: ${m.ronda}</div><div class="fila">` +
+    m.equipos.map(e => `<h1>${esc(e.n)}: ${e.p}</h1>`).join('') + '</div>';
+}
+
+function iniciarPantalla() {
+  $('host').hidden = true;
+  const codigo = (prompt('Código que aparece en el celular del host') || '').trim().toLowerCase();
+  $('v').textContent = 'Conectando…';
+  const peer = new Peer();
+  let conn, espera;
+  const reintentar = () => { clearTimeout(espera); espera = setTimeout(conectar, 3000); };
+  function conectar() {
+    if (peer.disconnected) { peer.reconnect(); return reintentar(); }
+    conn?.close();
+    const c = conn = peer.connect(PREFIJO + codigo);
+    c.on('open', () => clearTimeout(espera));
+    c.on('data', mostrar);
+    c.on('close', () => { if (c === conn) reintentar(); });
+    reintentar();
+  }
+  peer.on('open', conectar);
+  peer.on('error', reintentar);
+}
+
+$('tab').onclick = e => {
+  const b = e.target.closest('[data-k]');
+  if (!b) return;
+  const k = +b.dataset.k;
+  vistas.has(k) ? vistas.delete(k) : vistas.add(k);
+  pintar();
+};
+$('mal').onclick = () => {
+  x = Math.min(x + 1, 3);
+  pintar();
+  enviar({ error: true });
+};
+$('quitar').onclick = () => { x = Math.max(x - 1, 0); pintar(); };
+$('equipos').onclick = e => {
+  const k = e.target.dataset.dar;
+  if (k === undefined || entregada) return;
+  equipos[k].p += puntos();
+  entregada = true;
+  pintar();
+};
+$('equipos').onchange = e => { equipos[e.target.dataset.n].n = e.target.value; pintar(); };
+$('sel').onchange = e => ronda(+e.target.value);
+$('nueva').onclick = () => { if (confirm('¿Borrar los puntos?')) { equipos.forEach(e => e.p = 0); ronda(0); } };
+
+function cargar(t) {
+  const nuevo = parsear(t);
+  if (!nuevo.length) return alert('No encontré preguntas con respuestas. Revisa el formato.');
+  banco = nuevo;
+  $('txt').value = t;
+  escribir('banco', t);
+  ronda(0);
+}
+$('guardar').onclick = () => cargar($('txt').value);
+$('archivo').onchange = async e => { if (e.target.files[0]) cargar(await e.target.files[0].text()); };
+$('exportar').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([$('txt').value], { type: 'text/plain' }));
+  a.download = 'banco-preguntas.txt';
+  a.click();
+};
+
+$('txt').value = leer('banco') || EJEMPLO;
+window.onhashchange = () => location.reload();
+location.hash === '#pantalla' ? iniciarPantalla() : iniciarHost();
+</script>
+</body>
+</html>
